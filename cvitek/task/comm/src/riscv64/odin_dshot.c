@@ -36,12 +36,13 @@ struct odin_dshot_ctl {
 	uint32_t bidir;		/* 1: inverted signal, reply read */
 	uint32_t period_us;	/* frame period, at least 400 */
 	uint32_t value[4];	/* 11-bit DShot value per motor */
-	uint32_t telem;		/* telemetry request bit */
+	uint32_t telem;		/* telemetry request: bit 0 to 3 = motor 1 to 4 */
 	uint32_t ttl;		/* frames left with these values; 0 sends value 0 */
 	uint32_t seq;		/* Linux increments it after changing fields */
 	uint32_t clear;		/* a new non-zero value clears the counters */
 	uint32_t freeze;	/* non-zero: keep the last capture below as it is */
-	uint32_t resv[3];
+	uint32_t telem_every;	/* request on every Nth frame only; 0 = every frame */
+	uint32_t resv[2];
 	/* results, offset 0x40, written here only */
 	uint32_t magic;
 	uint32_t alive;		/* counts loop turns */
@@ -169,9 +170,11 @@ static void send_frame(void)
 	uint32_t h0 = bit_ns * 3 / 8 / 40, h1 = bit_ns * 3 / 4 / 40;
 	uint32_t idle, dr, busy;
 	unsigned long t0, t_end = 0, t_start;
+	uint32_t ask = !cmd.telem_every || (ctl->frames % cmd.telem_every) == 0;
 
 	for (m = 0; m < 4; m++)
-		f[m] = dshot_frame(cmd.ttl ? cmd.value[m] : 0, cmd.telem, cmd.bidir);
+		f[m] = dshot_frame(cmd.ttl ? cmd.value[m] : 0,
+				   ask ? (cmd.telem >> m) & 1 : 0, cmd.bidir);
 
 	taskENTER_CRITICAL();
 	t_start = GetSysTime();
@@ -269,7 +272,8 @@ static void odin_dshot_task(void *arg)
 			cmd.rate = ctl->rate > 2 ? 2 : ctl->rate;
 			cmd.bidir = ctl->bidir & 1;
 			cmd.period_us = ctl->period_us < 400 ? 400 : ctl->period_us;
-			cmd.telem = ctl->telem & 1;
+			cmd.telem = ctl->telem & 0xf;
+			cmd.telem_every = ctl->telem_every;
 			cmd.ttl = ctl->ttl;
 			cmd.freeze = ctl->freeze;
 			memcpy(cmd.value, ctl->value, sizeof(cmd.value));
