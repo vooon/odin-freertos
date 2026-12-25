@@ -40,7 +40,8 @@ struct odin_dshot_ctl {
 	uint32_t ttl;		/* frames left with these values; 0 sends value 0 */
 	uint32_t seq;		/* Linux increments it after changing fields */
 	uint32_t clear;		/* a new non-zero value clears the counters */
-	uint32_t resv[4];
+	uint32_t freeze;	/* non-zero: keep the last capture below as it is */
+	uint32_t resv[3];
 	/* results, offset 0x40, written here only */
 	uint32_t magic;
 	uint32_t alive;		/* counts loop turns */
@@ -111,30 +112,35 @@ static const uint8_t gcr[32] = {
  * length of one reply bit in timer counts, times 16. */
 static void decode(uint32_t m, uint32_t n, uint32_t bit_cnt16)
 {
-	uint32_t i, k, e = 0, level = 1, raw = 0, g, val = 0;
-	unsigned long t0 = 0;
-	int found = 0;
+	uint32_t i, k, level = 1, raw = 0, nbits = 0, g, val = 0;
+	unsigned long tprev = 0;
+	int started = 0;
 
-	for (i = 0; i < n; i++) {
-		if (!(edge_level[i] & (1u << m))) {	/* first low level */
-			t0 = edge_time[i];
-			found = 1;
-			break;
+	/* Run lengths between the edges of this pin, each rounded to a whole
+	 * number of reply bits, so the ESC's clock may be off by some percent. */
+	for (i = 0; i < n && nbits < 21; i++) {
+		uint32_t l = (edge_level[i] >> m) & 1;
+
+		if (l == level)
+			continue;
+		if (!started) {			/* first fall: start of the reply */
+			started = 1;
+		} else {
+			uint32_t run = (uint32_t)(edge_time[i] - tprev) * 16;
+			uint32_t bits = (run + bit_cnt16 / 2) / bit_cnt16;
+
+			for (k = 0; k < bits && nbits < 21; k++, nbits++)
+				raw = raw << 1 | level;
 		}
+		level = l;
+		tprev = edge_time[i];
 	}
-	if (!found) {
+	if (!started) {
 		ctl->none[m]++;
 		return;
 	}
-	for (k = 0; k < 21; k++) {
-		unsigned long ts = t0 + ((unsigned long)(2 * k + 1) * bit_cnt16) / 32;
-
-		while (e < n && edge_time[e] <= ts) {
-			level = (edge_level[e] >> m) & 1;
-			e++;
-		}
-		raw = raw << 1 | level;
-	}
+	for (; nbits < 21; nbits++)		/* the line rests high after the reply */
+		raw = raw << 1 | 1;
 	ctl->last_raw[m] = raw;
 	g = (raw ^ (raw >> 1)) & 0xfffff;
 	for (k = 0; k < 4; k++) {
@@ -221,11 +227,13 @@ static void send_frame(void)
 
 		for (m = 0; m < 4; m++)
 			decode(m, n, rbit16);
-		ctl->nedges = n;
 		ctl->loops = loops;
-		ctl->edge_t0 = (uint32_t)t_end;
-		for (i = 0; i < n; i++)
-			ctl->edge[i] = ((uint32_t)(edge_time[i] - t_end) & 0xffff) | edge_level[i] << 16;
+		if (!cmd.freeze) {
+			ctl->nedges = n;
+			ctl->edge_t0 = (uint32_t)t_end;
+			for (i = 0; i < n; i++)
+				ctl->edge[i] = ((uint32_t)(edge_time[i] - t_end) & 0xffff) | edge_level[i] << 16;
+		}
 	} else {
 		busy = (uint32_t)(GetSysTime() - t_start);
 		taskEXIT_CRITICAL();
@@ -263,6 +271,7 @@ static void odin_dshot_task(void *arg)
 			cmd.period_us = ctl->period_us < 400 ? 400 : ctl->period_us;
 			cmd.telem = ctl->telem & 1;
 			cmd.ttl = ctl->ttl;
+			cmd.freeze = ctl->freeze;
 			memcpy(cmd.value, ctl->value, sizeof(cmd.value));
 			if (ctl->clear != clear) {
 				clear = ctl->clear;
