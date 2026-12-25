@@ -154,6 +154,11 @@ void main_cvirtos(void)
 #endif
 
 	main_create_tasks();
+	{
+		extern void odin_dshot_start(void);
+
+		odin_dshot_start();
+	}
 
 	/* Start the tasks and timer running. */
 	vTaskStartScheduler();
